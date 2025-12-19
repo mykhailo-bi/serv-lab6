@@ -1,0 +1,7 @@
+Django>=4.2
+djangorestframework>=3.14
+pandas>=2.2
+psycopg2-binary>=2.9
+plotly>=5.0
+bokeh>=3.0
+django-plotly-dash>=1.8

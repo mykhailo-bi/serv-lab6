@@ -1,0 +1,218 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Database Benchmarks - Parallel Access</title>
+  <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; background:#fafafa; }
+    h1 { margin-bottom: 4px; }
+    .subtitle { color:#555; margin-bottom:18px; font-size:14px; }
+    .controls { display:flex; flex-wrap:wrap; gap:14px; margin-bottom:18px; align-items:flex-end; }
+    .control { display:flex; flex-direction:column; min-width:180px; }
+    label { font-size:13px; margin-bottom:4px; color:#333; }
+    input, select { padding:6px 8px; font-size:14px; }
+    button { padding:8px 14px; font-size:14px; cursor:pointer; border-radius:4px; border:1px solid #007bff; background:#007bff; color:#fff; }
+    button.secondary { border-color:#666; background:#fff; color:#333; }
+    button:disabled { opacity:0.6; cursor:default; }
+    #status { margin-top: 8px; font-size:13px; color:#444; }
+    #chart-container { border:1px solid #ddd; background:#fff; border-radius:6px; padding:12px; }
+    #benchmarks-chart { width:100%; min-height:420px; }
+    .legend-note { font-size:12px; color:#666; margin-top:6px; }
+    .inline { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+    code { background:#eee; padding:1px 3px; border-radius:3px; }
+  </style>
+</head>
+<body>
+  <h1>Database Benchmarks - Parallel Access</h1>
+  <div class="subtitle">
+    Runs a repository function in parallel using threads / processes and plots:
+    <strong>Workers</strong> (x-axis) vs <strong>Total duration (seconds)</strong> (y-axis).
+  </div>
+
+  <div class="controls">
+    <div class="control">
+      <label for="func">Repository function name</label>
+      <input id="func" value="top_selling_products" />
+    </div>
+
+    <div class="control">
+      <label for="total-requests">Total requests per configuration</label>
+      <input id="total-requests" type="number" min="1" value="200" />
+    </div>
+
+    <div class="control">
+      <label for="workers">Workers (comma-separated)</label>
+      <input id="workers" value="1,2,4,8" />
+    </div>
+
+    <div class="control">
+      <label for="modes">Modes (comma-separated, thread/process)</label>
+      <input id="modes" value="thread,process" />
+    </div>
+
+    <div class="control" style="min-width:auto;">
+      <button id="run-btn">Run benchmark</button>
+    </div>
+
+    <div class="control" style="min-width:auto;">
+      <button id="reload-summary-btn" class="secondary">Reload last summary only</button>
+    </div>
+  </div>
+
+  <div id="status"></div>
+
+  <div id="chart-container">
+    <div id="benchmarks-chart"></div>
+    <div class="legend-note">
+      Each point corresponds to one configuration: (<code>mode</code>, <code>workers</code>, <code>total_requests</code>).<br/>
+      Y-value is the total wall-clock time (seconds) of all <code>total_requests</code> calls for that configuration.
+    </div>
+  </div>
+
+  <script>
+    function setStatus(msg) {
+      document.getElementById('status').textContent = msg || '';
+    }
+
+    async function callJson(url) {
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        const txt = await resp.text();
+        throw new Error('HTTP ' + resp.status + ': ' + txt);
+      }
+      return await resp.json();
+    }
+
+    function plotFromSummaryRecords(records) {
+      if (!records || !records.length) {
+        setStatus('No benchmark data available yet.');
+        document.getElementById('benchmarks-chart').innerHTML = '<p>No data</p>';
+        return;
+      }
+
+      const byMode = {};
+      for (const row of records) {
+        const mode = row.mode || 'unknown';
+        if (!byMode[mode]) byMode[mode] = [];
+        byMode[mode].push(row);
+      }
+      const modeNames = Object.keys(byMode);
+
+      const traces = [];
+      for (const mode of modeNames) {
+        const arr = byMode[mode].slice().sort((a, b) => (a.workers || 0) - (b.workers || 0));
+        const x = arr.map(r => r.workers);
+        const y = arr.map(r => r.total_time_s);
+        traces.push({
+          x: x,
+          y: y,
+          mode: 'lines+markers',
+          name: mode + ' total_time_s'
+        });
+      }
+
+      const layout = {
+        title: 'Workers vs total duration',
+        xaxis: { title: 'Number of workers', dtick: 1 },
+        yaxis: { title: 'Total duration (seconds)' },
+        legend: { orientation: 'h' },
+        margin: { t: 50, r: 20, b: 60, l: 60 }
+      };
+
+      Plotly.newPlot('benchmarks-chart', traces, layout, {responsive: true});
+    }
+
+    function extractSummaryRecordsFromStartResponse(job) {
+      if (!job || !job.result || !Array.isArray(job.result.results)) {
+        return [];
+      }
+      return job.result.results.map(r => ({
+        timestamp: r.timestamp,
+        func: r.func,
+        mode: r.mode,
+        workers: Number(r.workers),
+        total_requests: Number(r.total_requests),
+        total_time_s: Number(r.total_time_s),
+        throughput_req_s: Number(r.throughput_req_s),
+        mean_ms: Number(r.mean_ms),
+        median_ms: Number(r.median_ms)
+      }));
+    }
+
+    async function runBenchmark() {
+      const btn = document.getElementById('run-btn');
+      btn.disabled = true;
+      setStatus('Running benchmark… this may take a while.');
+
+      const func = document.getElementById('func').value || 'top_selling_products';
+      const total = document.getElementById('total-requests').value || '200';
+      const workers = document.getElementById('workers').value || '1,2,4,8';
+      const modes = document.getElementById('modes').value || 'thread,process';
+
+      const params = new URLSearchParams({
+        func: func,
+        total_requests: String(total),
+        workers: workers,
+        modes: modes
+      });
+
+      try {
+        const job = await callJson('/api/benchmarks/start/?' + params.toString());
+        const records = extractSummaryRecordsFromStartResponse(job);
+        plotFromSummaryRecords(records);
+        setStatus('Benchmark completed (job_id=' + job.job_id + ').');
+      } catch (e) {
+        console.error(e);
+        setStatus('Benchmark failed: ' + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function reloadLastSummary() {
+      const btn = document.getElementById('reload-summary-btn');
+      btn.disabled = true;
+      setStatus('Loading last benchmark summary…');
+
+      const func = document.getElementById('func').value || 'top_selling_products';
+      const params = new URLSearchParams({ func: func });
+
+      try {
+        const payload = await callJson('/api/benchmarks-summary/?' + params.toString());
+        const cols = payload.columns || [];
+        const recs = payload.records || [];
+
+        const records = recs.map(rec => {
+          const obj = {};
+          for (const c of cols) obj[c] = rec[c];
+          return {
+            timestamp: obj.timestamp,
+            func: obj.func,
+            mode: obj.mode,
+            workers: Number(obj.workers),
+            total_requests: Number(obj.total_requests),
+            total_time_s: Number(obj.total_time_s),
+            throughput_req_s: Number(obj.throughput_req_s),
+            mean_ms: Number(obj.mean_ms),
+            median_ms: Number(obj.median_ms)
+          };
+        });
+
+        plotFromSummaryRecords(records);
+        setStatus('Summary loaded for func="' + func + '".');
+      } catch (e) {
+        console.error(e);
+        setStatus('Failed to load summary: ' + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    document.getElementById('run-btn').addEventListener('click', runBenchmark);
+    document.getElementById('reload-summary-btn').addEventListener('click', reloadLastSummary);
+
+    reloadLastSummary().catch(() => setStatus('No existing summary yet. Run a benchmark to generate data.'));
+  </script>
+</body>
+</html>

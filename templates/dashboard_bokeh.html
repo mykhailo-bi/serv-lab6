@@ -1,0 +1,154 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Analytics Dashboard (Bokeh v2)</title>
+  <link rel="stylesheet" href="https://cdn.bokeh.org/bokeh/release/bokeh-3.8.1.min.css" />
+  <script src="https://cdn.bokeh.org/bokeh/release/bokeh-3.8.1.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    .controls { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:16px; }
+    .control { display:flex; flex-direction:column; }
+    .charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+    .chart { border: 1px solid #eee; padding: 12px; background: #fff; border-radius:6px; min-height:350px; }
+    label { font-size: 13px; margin-bottom:4px; color:#333; }
+    input, select { padding:6px 8px; font-size:14px; }
+    button { padding:8px 12px; font-size:14px; cursor:pointer; }
+  </style>
+</head>
+<body data-has-figs="{% if figs %}1{% else %}0{% endif %}">
+  <h1>Analytics Dashboard - Bokeh (v2)</h1>
+
+  <div class="controls">
+    <div class="control">
+      <label for="start">Start (ISO datetime)</label>
+      <input id="start" placeholder="2025-01-01T00:00:00" />
+    </div>
+
+    <div class="control">
+      <label for="end">End (ISO datetime)</label>
+      <input id="end" placeholder="2025-06-01T00:00:00" />
+    </div>
+
+    <div class="control">
+      <label for="limit">Limit (top N)</label>
+      <input id="limit" type="number" value="10" min="1" max="200" />
+    </div>
+
+    <div class="control">
+      <label for="threshold">Low-stock threshold</label>
+      <input id="threshold" type="number" value="5" min="0" />
+    </div>
+
+    <div class="control">
+      <label for="months">Months (avg order)</label>
+      <input id="months" type="number" value="6" min="1" max="36" />
+    </div>
+
+    <div class="control">
+      <label for="min_avg">Min avg order (customers)</label>
+      <input id="min_avg" type="number" value="100" min="0" />
+    </div>
+
+    <div class="control" style="align-self:flex-end;">
+      <button id="apply">Apply filters & refresh</button>
+    </div>
+  </div>
+
+  <div class="charts">
+    <div id="bokeh-top-selling" class="chart">{% if figs.top_selling %}{{ figs.top_selling.div|safe }}{% endif %}</div>
+    <div id="bokeh-revenue-category" class="chart">{% if figs.revenue_by_category %}{{ figs.revenue_by_category.div|safe }}{% endif %}</div>
+    <div id="bokeh-avg-order-month" class="chart">{% if figs.avg_order_value_by_month %}{{ figs.avg_order_value_by_month.div|safe }}{% endif %}</div>
+    <div id="bokeh-high-avg-customers" class="chart">{% if figs.high_avg_customers %}{{ figs.high_avg_customers.div|safe }}{% endif %}</div>
+    <div id="bokeh-low-stock" class="chart">{% if figs.low_stock_by_category %}{{ figs.low_stock_by_category.div|safe }}{% endif %}</div>
+    <div id="bokeh-order-items-distribution" class="chart">{% if figs.order_items_distribution %}{{ figs.order_items_distribution.div|safe }}{% endif %}</div>
+  </div>
+
+  {% if figs %}
+    {% for key, fig in figs.items %}
+      {{ fig.script|safe }}
+    {% endfor %}
+  {% endif %}
+
+  <script>
+    async function fetchBokehFigures(params) {
+      const qs = new URLSearchParams(params).toString();
+      try {
+        const resp = await fetch(`/api/bokeh-figures/?${qs}`);
+        if (!resp.ok) {
+          console.error('Failed to fetch bokeh figures', resp.status);
+          return null;
+        }
+        return await resp.json();
+      } catch (e) {
+        console.error('Error fetching bokeh figures', e);
+        return null;
+      }
+    }
+
+    async function refreshBokeh() {
+      const params = {
+        start: document.getElementById('start').value || undefined,
+        end: document.getElementById('end').value || undefined,
+        limit: document.getElementById('limit').value || undefined,
+        threshold: document.getElementById('threshold').value || undefined,
+        months: document.getElementById('months').value || undefined,
+        min_avg: document.getElementById('min_avg').value || undefined
+      };
+
+      const payload = await fetchBokehFigures(params);
+      if (!payload) {
+        return;
+      }
+
+      const mapping = {
+        "top_selling": "bokeh-top-selling",
+        "revenue_by_category": "bokeh-revenue-category",
+        "avg_order_value_by_month": "bokeh-avg-order-month",
+        "high_avg_customers": "bokeh-high-avg-customers",
+        "low_stock_by_category": "bokeh-low-stock",
+        "order_items_distribution": "bokeh-order-items-distribution"
+      };
+
+      for (const [key, container] of Object.entries(mapping)) {
+        const fig = payload[key];
+        const el = document.getElementById(container);
+        if (!el) continue;
+        if (!fig) {
+          el.innerHTML = '<p>No data</p>';
+          continue;
+        }
+        el.innerHTML = fig.div || '';
+        try {
+          const script = fig.script || '';
+          if (script) {
+            const inner = script.replace(/^\s*<script[^>]*>/i, '').replace(/<\/script>\s*$/i, '');
+            const s = document.createElement('script');
+            s.type = 'text/javascript';
+            try {
+              s.appendChild(document.createTextNode(inner));
+            } catch (e) {
+              s.text = inner;
+            }
+            document.body.appendChild(s);
+            document.body.removeChild(s);
+          }
+        } catch (e) {
+          console.error('Failed to execute bokeh script for', key, e);
+        }
+      }
+    }
+
+    document.getElementById('apply').addEventListener('click', () => {
+      refreshBokeh();
+    });
+    
+    window.addEventListener('load', () => {
+      const hasFigs = document.body.dataset.hasFigs === '1';
+      if (!hasFigs) {
+        refreshBokeh();
+      }
+    });
+  </script>
+</body>
+</html>

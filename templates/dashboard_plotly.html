@@ -1,0 +1,232 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Analytics Dashboard (Plotly v1)</title>
+  <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    .controls { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:16px; }
+    .control { display:flex; flex-direction:column; }
+    .charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+    .chart { border: 1px solid #eee; padding: 12px; background: #fff; border-radius:6px; min-height:320px; }
+    label { font-size: 13px; margin-bottom:4px; color:#333; }
+    input, select { padding:6px 8px; font-size:14px; }
+    button { padding:8px 12px; font-size:14px; cursor:pointer; }
+  </style>
+</head>
+<body>
+  <h1>Analytics Dashboard - Plotly (v1)</h1>
+
+  <div class="controls">
+    <div class="control">
+      <label for="start">Start (ISO datetime)</label>
+      <input id="start" placeholder="2025-01-01T00:00:00" />
+    </div>
+
+    <div class="control">
+      <label for="end">End (ISO datetime)</label>
+      <input id="end" placeholder="2025-06-01T00:00:00" />
+    </div>
+
+    <div class="control">
+      <label for="limit">Limit (top N)</label>
+      <input id="limit" type="number" value="10" min="1" max="200" />
+    </div>
+
+    <div class="control">
+      <label for="threshold">Low-stock threshold</label>
+      <input id="threshold" type="number" value="5" min="0" />
+    </div>
+
+    <div class="control">
+      <label for="months">Months (avg order)</label>
+      <input id="months" type="number" value="6" min="1" max="36" />
+    </div>
+
+    <div class="control">
+      <label for="min_avg">Min avg order (customers)</label>
+      <input id="min_avg" type="number" value="100" min="0" />
+    </div>
+
+    <div class="control" style="align-self:flex-end;">
+      <button id="apply">Apply filters & refresh</button>
+    </div>
+  </div>
+
+  <div class="charts">
+    <div id="chart-top-selling" class="chart"></div>
+    <div id="chart-revenue-category" class="chart"></div>
+    <div id="chart-avg-order-month" class="chart"></div>
+    <div id="chart-high-avg-customers" class="chart"></div>
+    <div id="chart-low-stock" class="chart"></div>
+    <div id="chart-order-items-distribution" class="chart"></div>
+  </div>
+
+  <script>
+    function recordsToColumns(payload) {
+      const cols = payload.columns || [];
+      const records = payload.records || [];
+      const result = {};
+      cols.forEach(c => result[c] = []);
+      records.forEach(r => {
+        cols.forEach(c => result[c].push(r[c] !== undefined ? r[c] : null));
+      });
+      return result;
+    }
+
+    async function fetchPayload(url) {
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) {
+          const text = await resp.text();
+          console.error('API error', url, resp.status, text);
+          return {columns: [], records: []};
+        }
+        return await resp.json();
+      } catch (e) {
+        console.error('Fetch failed', e);
+        return {columns: [], records: []};
+      }
+    }
+
+    async function drawTopSelling(params) {
+      const qs = new URLSearchParams(params).toString();
+      const payload = await fetchPayload(`/api/top-selling/?${qs}`);
+      const data = recordsToColumns(payload);
+      if (!data.product_name && !data.product__name && !data.product_name) {
+        document.getElementById('chart-top-selling').innerHTML = '<p>No data</p>';
+        return;
+      }
+      const nameKey = data.product_name ? 'product_name' : (data['product__name'] ? 'product__name' : Object.keys(data)[0]);
+      const qtyKey = data.total_quantity ? 'total_quantity' : (data.total_qty ? 'total_qty' : 'total_quantity');
+      const revKey = data.total_revenue ? 'total_revenue' : null;
+
+      const trace = {
+        x: data[nameKey],
+        y: data[qtyKey],
+        type: 'bar',
+        text: data[qtyKey],
+        hoverinfo: 'x+y',
+      };
+      const layout = { title: 'Top selling products by quantity', xaxis: {title:'Product'}, yaxis: {title:'Quantity'} };
+      Plotly.newPlot('chart-top-selling', [trace], layout, {responsive:true});
+    }
+
+    async function drawRevenueByCategory(params) {
+      const qs = new URLSearchParams(params).toString();
+      const payload = await fetchPayload(`/api/revenue-by-category/?${qs}`);
+      const data = recordsToColumns(payload);
+      const nameKey = Object.keys(data).find(k => k.toLowerCase().includes('name')) || Object.keys(data)[1] || Object.keys(data)[0];
+      const valKey = Object.keys(data).find(k => k.toLowerCase().includes('revenue')) || Object.keys(data).slice(-1)[0];
+
+      const trace = {
+        labels: data[nameKey],
+        values: data[valKey],
+        type: 'pie',
+        hole: 0.3
+      };
+      const layout = { title: 'Revenue share by category' };
+      Plotly.newPlot('chart-revenue-category', [trace], layout, {responsive:true});
+    }
+
+    async function drawAvgOrderByMonth(params) {
+      const qs = new URLSearchParams(params).toString();
+      const payload = await fetchPayload(`/api/avg-order-value-by-month/?${qs}`);
+      const data = recordsToColumns(payload);
+      const monthKey = Object.keys(data).find(k => k.toLowerCase().includes('month')) || Object.keys(data)[0];
+      const valKey = Object.keys(data).find(k => k.toLowerCase().includes('avg')) || Object.keys(data).find(k=>k.toLowerCase().includes('revenue')) || Object.keys(data)[1];
+ 
+      const x = (data[monthKey] || []).map(v => {
+        if (v === null || v === undefined) return null;
+        if (typeof v === 'number') {
+          return new Date(Math.floor(v / 1e6));
+        }
+        if (typeof v === 'string' && v.trim() !== '' && /^[0-9]+$/.test(v.trim())) {
+          try {
+            const n = Number(v);
+            if (!isNaN(n)) return new Date(Math.floor(n / 1e6));
+          } catch (e) { }
+        }
+        const d = new Date(v);
+        return isNaN(d.getTime()) ? null : d;
+      });
+ 
+      const trace = { x: x, y: data[valKey], mode:'lines+markers', type:'scatter' };
+      const layout = { title: 'Average order value by month', xaxis:{title:'Month'}, yaxis:{title:'Avg order value'} };
+      Plotly.newPlot('chart-avg-order-month', [trace], layout, {responsive:true});
+    }
+
+    async function drawHighAvgCustomers(params) {
+      const qs = new URLSearchParams(params).toString();
+      const payload = await fetchPayload(`/api/high-avg-customers/?${qs}`);
+      const data = recordsToColumns(payload);
+      const nameKey = (data.first_name && data.last_name) ? null : (Object.keys(data).find(k=>k.toLowerCase().includes('email')) || Object.keys(data)[0]);
+      let labels = [];
+      if (nameKey === null) {
+        for (let i=0;i<(data.first_name||[]).length;i++){
+          labels.push(((data.first_name[i]||'') + ' ' + (data.last_name[i]||'')).trim());
+        }
+      } else {
+        labels = data[nameKey];
+      }
+      const valKey = Object.keys(data).find(k=>k.toLowerCase().includes('avg')) || Object.keys(data).slice(-1)[0];
+      const trace = { x: labels, y: data[valKey], type: 'bar' };
+      const layout = { title: 'Customers with high average order', xaxis:{title:'Customer', tickangle:-45}, yaxis:{title:'Avg order value'} };
+      Plotly.newPlot('chart-high-avg-customers', [trace], layout, {responsive:true});
+    }
+
+    async function drawLowStock(params) {
+      const qs = new URLSearchParams(params).toString();
+      const payload = await fetchPayload(`/api/low-stock-by-category/?${qs}`);
+      const data = recordsToColumns(payload);
+      const catKey = Object.keys(data).find(k=>k.toLowerCase().includes('category')) || Object.keys(data)[0];
+      const valKey = Object.keys(data).find(k=>k.toLowerCase().includes('low') || k.toLowerCase().includes('count')) || Object.keys(data).slice(-1)[0];
+      const trace = { x: data[catKey], y: data[valKey], type: 'bar' };
+      const layout = { title: 'Low-stock products per category', xaxis:{title:'Category', tickangle:-45}, yaxis:{title:'Count'} };
+      Plotly.newPlot('chart-low-stock', [trace], layout, {responsive:true});
+    }
+
+    async function drawOrderItemsDistribution(params) {
+      const qs = new URLSearchParams(params).toString();
+      const payload = await fetchPayload(`/api/order-items-distribution/?${qs}`);
+      const data = recordsToColumns(payload);
+      const qtyKey = Object.keys(data).find(k=>k.toLowerCase().includes('total_quantity')) || Object.keys(data).slice(-2)[0] || Object.keys(data).slice(-1)[0];
+      const values = data[qtyKey] || [];
+      if (!values.length) {
+        document.getElementById('chart-order-items-distribution').innerHTML = '<p>No data</p>';
+        return;
+      }
+      const trace = { x: values, type: 'box', boxpoints: 'all', jitter: 0.5, pointpos: -1.8 };
+      const layout = { title: 'Distribution of total quantities per product', yaxis:{title:'Total quantity'} };
+      Plotly.newPlot('chart-order-items-distribution', [trace], layout, {responsive:true});
+    }
+
+    async function refreshAll() {
+      const params = {
+        start: document.getElementById('start').value || undefined,
+        end: document.getElementById('end').value || undefined,
+        limit: document.getElementById('limit').value || undefined,
+        threshold: document.getElementById('threshold').value || undefined,
+        months: document.getElementById('months').value || undefined,
+        min_avg: document.getElementById('min_avg').value || undefined
+      };
+
+      await Promise.all([
+        drawTopSelling(params),
+        drawRevenueByCategory(params),
+        drawAvgOrderByMonth(params),
+        drawHighAvgCustomers(params),
+        drawLowStock(params),
+        drawOrderItemsDistribution(params)
+      ]);
+    }
+
+    document.getElementById('apply').addEventListener('click', () => {
+      refreshAll();
+    });
+
+    refreshAll();
+  </script>
+</body>
+</html>
